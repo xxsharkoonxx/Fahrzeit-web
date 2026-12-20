@@ -40,6 +40,9 @@ label{display:grid;gap:4px;font-size:.85rem;color:var(--muted)}
 input,select{font:inherit;padding:8px;border-radius:10px;border:2px solid var(--line);background:var(--surface);color:var(--ink);min-height:40px;width:100%}
 .err{background:var(--warnbg);border-left:6px solid var(--bad);padding:10px 14px;border-radius:8px;margin-bottom:12px}
 .row{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.rules{list-style:none;padding:0;margin:8px 0;font-size:.9rem}.rules .y{color:var(--ok)}.rules .n{color:var(--muted)}
+.linkbtn{background:none;border:none;padding:0;min-height:0;text-decoration:underline;color:var(--ink)}
+.okbox{background:var(--chip);border-left:6px solid var(--ok);padding:10px 14px;border-radius:8px;margin-bottom:12px}
 #lb{position:fixed;inset:0;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;z-index:9;cursor:zoom-out}
 #lb[hidden]{display:none}#lb img{max-width:96vw;max-height:96vh}
 </style>
@@ -57,8 +60,8 @@ const STAT = {neu:'Neu', bestaetigt:'Bestätigt', abgelehnt:'Abgelehnt', reparie
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let S = loadS();
-const D = {vehicles:[], trips:[], checks:[], damages:[]};
-const st = {view:'fleet', vid:null, open:{}, f:{from:'', to:'', driver:'', vehicle:'', dstat:'open'}, err:'', busy:false, loaded:false};
+const D = {vehicles:[], trips:[], checks:[], damages:[], inv:null, prof:[]};
+const st = {view:'fleet', vid:null, open:{}, f:{from:'', to:'', driver:'', vehicle:'', dstat:'open'}, err:'', note:'', msg:'', mode:'login', rt:'', busy:false, loaded:false};
 
 // ---------- Hilfen ----------
 const dt = iso => new Date(iso);
@@ -118,8 +121,10 @@ async function loadAll() {
       api('/rest/v1/vehicles?select=*&order=plate.asc'),
       api('/rest/v1/trips?select=*&order=started_at.desc&limit=1000'),
       api('/rest/v1/checks?select=*&order=checked_at.desc&limit=500'),
-      api('/rest/v1/damages?select=*&order=created_at.desc&limit=500')]);
-    D.vehicles = r[0] || []; D.trips = r[1] || []; D.checks = r[2] || []; D.damages = r[3] || []; st.loaded = true;
+      api('/rest/v1/damages?select=*&order=created_at.desc&limit=500'),
+      api('/rest/v1/invited_drivers?select=*&order=created_at.desc').catch(() => null),
+      api('/rest/v1/profiles?select=id,full_name,email,role&order=full_name.asc').catch(() => null)]);
+    D.vehicles = r[0] || []; D.trips = r[1] || []; D.checks = r[2] || []; D.damages = r[3] || []; D.inv = r[4]; D.prof = r[5] || []; st.loaded = true;
   } catch (e) { st.err = e.message; }
   st.busy = false; render();
 }
@@ -144,16 +149,102 @@ function hydrate() {
 }
 const ph = (path, cap) => '<div class="ph"><img data-path="' + esc(path) + '" data-act="zoom" alt="' + cap + '"><small>' + cap + '</small></div>';
 
+// ---------- Passwort: Regeln, Zurücksetzen ----------
+const PW = [
+  ['Mindestens 8 Zeichen', p => p.length >= 8],
+  ['Mindestens 1 Großbuchstabe', p => /\p{Lu}/u.test(p)],
+  ['Mindestens 1 Zahl', p => /\p{Nd}/u.test(p)],
+  ['Mindestens 1 Sonderzeichen', p => /[^\p{L}\p{N}\s]/u.test(p)]];
+const pwOk = p => PW.every(r => r[1](p));
+const rulesInner = p => '<ul class="rules">' + PW.map(r => '<li class="' + (r[1](p) ? 'y' : 'n') + '">' + (r[1](p) ? '✓ ' : '○ ') + r[0] + '</li>').join('') + '</ul>';
+const NEUTRAL = 'Wenn es die E-Mail-Adresse gibt, erhalten Sie in Kürze einen Link zum Zurücksetzen des Passworts. Prüfen Sie auch Ihren Spam-Ordner.';
+async function doRecover(email) {
+  st.err = ''; st.busy = true; render();
+  try {
+    const r = await fetch(BASE + '/auth/v1/recover', {method:'POST', headers:{apikey:KEY, 'Content-Type':'application/json'}, body:JSON.stringify({email:email})});
+    if (r.ok) st.msg = NEUTRAL;
+    else st.err = r.status === 429 ? 'Zu viele Anfragen. Bitte später noch einmal versuchen.' : 'Das hat nicht geklappt. Bitte später noch einmal versuchen.';
+  } catch (e) { st.err = 'Keine Verbindung zum Server.'; }
+  st.busy = false; render();
+}
+async function doReset(p1, p2) {
+  if (!pwOk(p1)) { st.err = 'Das Passwort erfüllt nicht alle Regeln.'; render(); return; }
+  if (p1 !== p2) { st.err = 'Die Passwörter stimmen nicht überein.'; render(); return; }
+  st.err = ''; st.busy = true; render();
+  try {
+    const r = await fetch(BASE + '/auth/v1/user', {method:'PUT', headers:{apikey:KEY, Authorization:'Bearer ' + st.rt, 'Content-Type':'application/json'}, body:JSON.stringify({password:p1})});
+    if (r.ok) { st.rt = ''; st.mode = 'done'; st.msg = 'Dein Passwort wurde geändert und gilt sofort. Du kannst dich jetzt anmelden, in der App oder hier.'; }
+    else {
+      const j = await r.json().catch(() => ({}));
+      st.err = (r.status === 401 || r.status === 403) ? 'Der Link ist abgelaufen oder wurde schon verwendet. Fordere über „Passwort vergessen?“ einen neuen Link an.' : (j.msg || j.message || 'Fehler ' + r.status);
+    }
+  } catch (e) { st.err = 'Keine Verbindung zum Server.'; }
+  st.busy = false; render();
+}
+
+// ---------- Verwaltung: Fahrer freischalten, Fahrzeuge anlegen ----------
+async function addInvite(name, email) {
+  st.err = ''; st.note = ''; email = email.trim().toLowerCase(); name = name.trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { st.err = 'Bitte eine gültige E-Mail-Adresse eingeben.'; render(); return; }
+  try {
+    const r = await api('/rest/v1/invited_drivers', {method:'POST', headers:{Prefer:'return=representation'}, body:{email:email, full_name:name, role:'driver'}});
+    if (r && r[0]) D.inv = [r[0]].concat(D.inv || []);
+    st.note = (name || email) + ' ist freigeschaltet. Der Fahrer gibt in der App seine E-Mail-Adresse ' + email + ' ein und vergibt dort sein Passwort.';
+  } catch (e) { st.err = /409|duplicate/i.test(e.message) ? 'Diese E-Mail-Adresse ist schon eingetragen.' : e.message; }
+  render();
+}
+async function delInvite(id) {
+  try { await api('/rest/v1/invited_drivers?id=eq.' + id, {method:'DELETE', headers:{Prefer:'return=minimal'}}); D.inv = (D.inv || []).filter(i => i.id !== id); }
+  catch (e) { st.err = e.message; }
+  render();
+}
+async function addVehicle(plate, note) {
+  st.err = ''; st.note = ''; plate = plate.trim().toUpperCase();
+  if (!plate) { st.err = 'Bitte ein Kennzeichen eingeben.'; render(); return; }
+  try {
+    const r = await api('/rest/v1/vehicles', {method:'POST', headers:{Prefer:'return=representation'}, body:{plate:plate, note:note.trim() || null}});
+    if (r && r[0]) { D.vehicles.push(r[0]); D.vehicles.sort((a, b) => a.plate.localeCompare(b.plate)); }
+    st.note = 'Fahrzeug ' + plate + ' wurde angelegt.';
+  } catch (e) { st.err = /409|duplicate/i.test(e.message) ? 'Dieses Kennzeichen gibt es schon.' : e.message; }
+  render();
+}
+
 // ---------- Ansichten ----------
 function loginView() {
   return '<div class="stripe"></div><div class="wrap"><div class="card" style="max-width:380px;margin:40px auto"><h1>Fahrtzeit Fuhrpark</h1><p class="muted">Anmeldung für Fuhrparkleiter</p>' +
     (st.err ? '<div class="err">' + esc(st.err) + '</div>' : '') +
-    '<form id="login"><label>E-Mail<input id="em" type="email" autocomplete="username" required></label><br><label>Passwort<input id="pw" type="password" autocomplete="current-password" required></label><br><button class="pri" type="submit"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Anmelden …' : 'Anmelden') + '</button></form></div></div>';
+    '<form id="login"><label>E-Mail<input id="em" type="email" autocomplete="username" required></label><br><label>Passwort<input id="pw" type="password" autocomplete="current-password" required></label><br><button class="pri" type="submit"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Anmelden …' : 'Anmelden') + '</button></form><p><button type="button" class="linkbtn" data-act="forgot">Passwort vergessen?</button></p></div></div>';
+}
+const frame = inner => '<div class="stripe"></div><div class="wrap"><div class="card" style="max-width:420px;margin:40px auto">' + inner + '</div></div>';
+function forgotView() {
+  return frame('<h1>Passwort zurücksetzen</h1><p class="muted">Gib deine E-Mail-Adresse ein. Du bekommst einen Link, über den du ein neues Passwort festlegst.</p>' +
+    (st.err ? '<div class="err">' + esc(st.err) + '</div>' : '') +
+    (st.msg ? '<div class="okbox">' + esc(st.msg) + '</div>' : '<form id="forgotf"><label>E-Mail<input id="fe" type="email" autocomplete="username" required></label><br><button class="pri" type="submit"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Sende …' : 'Absenden') + '</button></form>') +
+    '<p><button type="button" class="linkbtn" data-act="tologin">Zurück zur Anmeldung</button></p>');
+}
+function resetView() {
+  return frame('<h1>Neues Passwort</h1><p class="muted">Lege ein neues Passwort fest. Es gilt sofort.</p>' +
+    (st.err ? '<div class="err">' + esc(st.err) + '</div>' : '') +
+    '<form id="resetf"><label>Neues Passwort<input id="np" type="password" autocomplete="new-password" required></label><div id="rules">' + rulesInner('') + '</div>' +
+    '<label>Passwort wiederholen<input id="np2" type="password" autocomplete="new-password" required></label><br><button class="pri" type="submit"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Speichere …' : 'Passwort speichern') + '</button></form>');
+}
+function noticeView() {
+  return frame('<h1>Fahrtzeit Fuhrpark</h1><div class="okbox">' + esc(st.msg) + '</div><button class="pri" data-act="tologin">Zur Anmeldung</button>');
+}
+function adminView() {
+  const regs = new Set(D.prof.map(p => (p.email || '').toLowerCase()));
+  const drivers = D.inv === null ? '<div class="err">Die Fahrer-Verwaltung ist noch nicht eingerichtet. Bitte zuerst das SQL-Skript aus der Anleitung in Supabase ausführen.</div>' :
+    '<form id="invf" class="filters"><label>Name<input id="invn" required></label><label>E-Mail<input id="inve" type="email" required></label><button class="pri" type="submit">Fahrer freischalten</button></form>' +
+    (D.inv.length ? '<div class="card tw"><table><thead><tr><th>Name</th><th>E-Mail</th><th>Status</th><th></th></tr></thead><tbody>' + D.inv.map(i => { const reg = regs.has(String(i.email).toLowerCase()); return '<tr><td>' + esc(i.full_name || '–') + '</td><td>' + esc(i.email) + '</td><td>' + (reg ? chip('Registriert', 'ok') : chip('Wartet auf Registrierung', '')) + '</td><td>' + (reg ? '' : '<button class="small bad" data-act="delinv" data-id="' + i.id + '">Entfernen</button>') + '</td></tr>'; }).join('') + '</tbody></table></div>' : '<p class="muted">Noch keine Fahrer freigeschaltet.</p>');
+  const veh = '<form id="vehf" class="filters"><label>Kennzeichen<input id="vp" required></label><label>Notiz (optional)<input id="vn"></label><button class="pri" type="submit">Fahrzeug anlegen</button></form>' +
+    (D.vehicles.length ? '<div class="card tw"><table><thead><tr><th>Kennzeichen</th><th>Notiz</th></tr></thead><tbody>' + D.vehicles.map(v => '<tr><td>' + esc(v.plate) + '</td><td>' + esc(v.note || '') + '</td></tr>').join('') + '</tbody></table></div>' : '<p class="muted">Noch keine Fahrzeuge.</p>');
+  return '<h2>Fahrer</h2><p class="muted small">Ein freigeschalteter Fahrer gibt seine E-Mail-Adresse in der App ein und vergibt dort sein Passwort.</p>' + drivers +
+    (st.note ? '<div class="okbox">' + esc(st.note) + '</div>' : '') + '<h2>Fahrzeuge</h2>' + veh;
 }
 function shell() {
-  const tabs = [['fleet','Fahrzeuge'], ['trips','Fahrten'], ['damages','Schäden']];
+  const tabs = [['fleet','Fahrzeuge'], ['trips','Fahrten'], ['damages','Schäden'], ['admin','Verwaltung']];
   const cur = st.view === 'vehicle' ? 'fleet' : st.view;
-  const main = !st.loaded ? '<p class="muted">Daten werden geladen …</p>' : (st.view === 'fleet' ? fleet() : st.view === 'vehicle' ? vehicleView() : st.view === 'trips' ? tripsView() : damagesView());
+  const main = !st.loaded ? '<p class="muted">Daten werden geladen …</p>' : (st.view === 'fleet' ? fleet() : st.view === 'vehicle' ? vehicleView() : st.view === 'trips' ? tripsView() : st.view === 'admin' ? adminView() : damagesView());
   return '<div class="stripe"></div><div class="wrap"><header><h1>Fahrtzeit Fuhrpark</h1><div><span class="muted small">' + esc(S.email || '') + '</span> <button data-act="refresh">' + (st.busy ? 'Lädt …' : 'Aktualisieren') + '</button> <button data-act="logout">Abmelden</button></div></header>' +
     '<div class="tabs">' + tabs.map(t => '<button class="' + (cur === t[0] ? 'on' : '') + '" data-act="tab" data-v="' + t[0] + '">' + t[1] + '</button>').join('') + '</div>' +
     (st.err ? '<div class="err">' + esc(st.err) + '</div>' : '') + main + '</div>';
@@ -239,7 +330,14 @@ function damagesView() {
   return '<div class="filters"><label>Anzeigen<select data-f="dstat">' + opts.map(o => '<option value="' + o[0] + '"' + (f === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></label></div>' +
     (list.length ? list.map(damageCard).join('') : '<p class="muted">Keine Schäden in dieser Ansicht.</p>');
 }
-function render() { $('#app').innerHTML = S.access ? shell() : loginView(); hydrate(); }
+function render() {
+  let h;
+  if (st.mode === 'reset') h = resetView();
+  else if (st.mode === 'forgot') h = forgotView();
+  else if (st.mode === 'done' || st.mode === 'linkerr') h = noticeView();
+  else h = S.access ? shell() : loginView();
+  $('#app').innerHTML = h; hydrate();
+}
 
 // ---------- Aktionen ----------
 async function setStatus(id, s) {
@@ -285,12 +383,33 @@ document.addEventListener('click', async e => {
   else if (a === 'status') await setStatus(el.dataset.id, el.dataset.s);
   else if (a === 'adddmg') await addDamage(el.dataset.id, el.dataset.slot);
   else if (a === 'csv') exportCsv();
+  else if (a === 'forgot') { st.mode = 'forgot'; st.err = ''; st.msg = ''; render(); }
+  else if (a === 'tologin') { st.mode = 'login'; st.err = ''; st.msg = ''; render(); if (S.access && !st.loaded) loadAll(); }
+  else if (a === 'delinv') await delInvite(el.dataset.id);
 });
 document.addEventListener('change', e => { const el = e.target.closest('[data-f]'); if (!el) return; st.f[el.dataset.f] = el.value; render(); });
-document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'login') doLogin($('#em').value.trim(), $('#pw').value); });
+document.addEventListener('submit', e => {
+  e.preventDefault();
+  const id = e.target.id;
+  if (id === 'login') doLogin($('#em').value.trim(), $('#pw').value);
+  else if (id === 'forgotf') doRecover($('#fe').value.trim());
+  else if (id === 'resetf') doReset($('#np').value, $('#np2').value);
+  else if (id === 'invf') addInvite($('#invn').value, $('#inve').value);
+  else if (id === 'vehf') addVehicle($('#vp').value, $('#vn').value);
+});
+document.addEventListener('input', e => { if (e.target.id === 'np') { const r = $('#rules'); if (r) r.innerHTML = rulesInner(e.target.value); } });
 
+(function () {
+  const hs = location.hash.replace(/^#/, '');
+  if (!hs) return;
+  const p = new URLSearchParams(hs);
+  history.replaceState(null, '', location.pathname + location.search);
+  if (p.get('type') === 'recovery' && p.get('access_token')) { st.mode = 'reset'; st.rt = p.get('access_token'); }
+  else if (p.get('error') || p.get('error_description')) { st.mode = 'linkerr'; st.msg = 'Der Link ist abgelaufen oder wurde schon verwendet. Bitte fordere über „Passwort vergessen?“ einen neuen Link an.'; }
+  else if (['signup', 'email', 'invite'].indexOf(p.get('type')) >= 0) { st.mode = 'done'; st.msg = 'Deine E-Mail-Adresse ist bestätigt. Du kannst dich jetzt anmelden, in der App oder hier.'; }
+})();
 render();
-if (S.access) loadAll();
+if (S.access && st.mode === 'login') loadAll();
 })();
 </script>
 </body>
