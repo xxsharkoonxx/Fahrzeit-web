@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fahrtzeit Fuhrpark</title>
+<style>
+:root{--bg:#EEF1F5;--surface:#fff;--ink:#14233B;--muted:#566377;--line:#D3DAE4;--signal:#F2B705;--ok:#1B7F4B;--bad:#B3261E;--chip:#E1E7EF;--btn:#14233B;--onbtn:#fff;--warnbg:#FFF1BF}
+@media (prefers-color-scheme:dark){:root{--bg:#0B1220;--surface:#151F34;--ink:#EAF0F8;--muted:#9AA8BD;--line:#2B3A57;--ok:#4CC38A;--bad:#FF8A80;--chip:#223152;--btn:#F2B705;--onbtn:#14233B;--warnbg:#3A3210}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,"Segoe UI",Roboto,sans-serif}
+.stripe{height:10px;background:repeating-linear-gradient(-45deg,#F2B705 0 14px,#14233B 14px 28px)}
+.wrap{max-width:1100px;margin:0 auto;padding:16px}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:12px}
+h1{font-size:1.5rem;margin:0}h2{font-size:1.15rem;margin:22px 0 10px}
+.muted{color:var(--muted)}.small{font-size:.85rem}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+button{font:inherit;cursor:pointer;border-radius:10px;border:2px solid var(--btn);background:transparent;color:var(--ink);padding:8px 14px;min-height:40px}
+button.small{min-height:34px;padding:4px 10px;margin:2px 0}
+button.on,button.pri{background:var(--btn);color:var(--onbtn)}
+button:disabled{opacity:.6}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin-bottom:12px}
+.card.click{cursor:pointer}.card.click:hover{border-color:#F2B705}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.grid .card{margin:0}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+.tiles .card{margin:0}.tile b{display:block;font-size:1.8rem}
+.plate{font-weight:800;font-size:1.25rem;letter-spacing:.5px;margin-bottom:6px}
+.chip{display:inline-block;border-radius:999px;padding:2px 10px;font-size:.8rem;font-weight:600;background:var(--chip);margin:0 6px 6px 0}
+.chip.ok{background:var(--ok);color:#fff}.chip.bad{background:var(--bad);color:#fff}
+@media (prefers-color-scheme:dark){.chip.ok,.chip.bad{color:#0B1220}}
+.tw{overflow-x:auto}table{width:100%;border-collapse:collapse}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}th{color:var(--muted);font-weight:600}
+.phs{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px;margin-top:12px}
+.pair{display:flex;gap:6px}.ph{flex:1;min-width:0}
+.ph img{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:10px;background:var(--chip);cursor:zoom-in;display:block}
+.ph img.bad{opacity:.4}.ph small{display:block;color:var(--muted);text-align:center}
+.filters{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px}
+label{display:grid;gap:4px;font-size:.85rem;color:var(--muted)}
+input,select{font:inherit;padding:8px;border-radius:10px;border:2px solid var(--line);background:var(--surface);color:var(--ink);min-height:40px;width:100%}
+.err{background:var(--warnbg);border-left:6px solid var(--bad);padding:10px 14px;border-radius:8px;margin-bottom:12px}
+.row{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#lb{position:fixed;inset:0;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;z-index:9;cursor:zoom-out}
+#lb[hidden]{display:none}#lb img{max-width:96vw;max-height:96vh}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="lb" hidden><img alt=""></div>
+<script>
+(function () {
+'use strict';
+const BASE = 'https://ktoboueoyvvtctykizoi.supabase.co';
+const KEY = 'sb_publishable_67WOZQTCokZEM1kc55nSFg_Haxm5oWn';
+const SLOTS = {front:'Vorne', left:'Seite links', right:'Seite rechts', back:'Hinten', tireL:'Reifen links', tireR:'Reifen rechts'};
+const STAT = {neu:'Neu', bestaetigt:'Bestätigt', abgelehnt:'Abgelehnt', repariert:'Repariert'};
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let S = loadS();
+const D = {vehicles:[], trips:[], checks:[], damages:[]};
+const st = {view:'fleet', vid:null, open:{}, f:{from:'', to:'', driver:'', vehicle:'', dstat:'open'}, err:'', busy:false, loaded:false};
+
+// ---------- Hilfen ----------
+const dt = iso => new Date(iso);
+const fd = iso => dt(iso).toLocaleDateString('de-DE', {weekday:'short', day:'2-digit', month:'2-digit', year:'numeric'});
+const fdShort = iso => dt(iso).toLocaleDateString('de-DE');
+const ft = iso => iso ? dt(iso).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'}) : '–';
+const fm = m => Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0');
+function weekStart() { const d = new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d; }
+const chip = (t, k) => '<span class="chip ' + (k || '') + '">' + esc(t) + '</span>';
+const vById = id => D.vehicles.find(v => v.id === id);
+const plateOf = o => { const v = vById(o.vehicle_id); return v ? v.plate : (o.plate || '?'); };
+function prevCheck(c) {
+  return D.checks.filter(x => x.id !== c.id && ((c.vehicle_id && x.vehicle_id === c.vehicle_id) || (!c.vehicle_id && x.plate === c.plate)) && dt(x.checked_at) < dt(c.checked_at))
+    .sort((a, b) => dt(b.checked_at) - dt(a.checked_at))[0];
+}
+
+// ---------- Anmeldung ----------
+function loadS() { try { return JSON.parse(localStorage.getItem('fz-session') || '{}') || {}; } catch (e) { return {}; } }
+function saveS() { try { localStorage.setItem('fz-session', JSON.stringify(S)); } catch (e) {} }
+async function tokenReq(grant, body) {
+  const r = await fetch(BASE + '/auth/v1/token?grant_type=' + grant, {method:'POST', headers:{apikey:KEY, 'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(r.status === 400 || r.status === 401 ? 'E-Mail oder Passwort falsch.' : (j.msg || j.message || 'Fehler ' + r.status));
+  return j;
+}
+function setS(j, email) { S = {access:j.access_token, refresh:j.refresh_token, exp:Date.now() + j.expires_in * 1000, uid:j.user.id, email:email || S.email}; saveS(); }
+function logout() { S = {}; saveS(); D.vehicles = []; D.trips = []; D.checks = []; D.damages = []; st.loaded = false; st.view = 'fleet'; st.vid = null; render(); }
+async function ensure() {
+  if (!S.access) throw new Error('Nicht angemeldet');
+  if (Date.now() > S.exp - 60000) {
+    try { setS(await tokenReq('refresh_token', {refresh_token:S.refresh})); } catch (e) { logout(); throw new Error('Sitzung abgelaufen'); }
+  }
+}
+async function api(path, opt) {
+  opt = opt || {};
+  await ensure();
+  const r = await fetch(BASE + path, {method:opt.method || 'GET', headers:Object.assign({apikey:KEY, Authorization:'Bearer ' + S.access, 'Content-Type':'application/json'}, opt.headers || {}), body:opt.body ? JSON.stringify(opt.body) : undefined});
+  if (r.status === 401) { logout(); throw new Error('Sitzung abgelaufen'); }
+  const t = await r.text();
+  if (!r.ok) { let m = ''; try { const j = JSON.parse(t); m = j.message || j.msg || ''; } catch (e) {} throw new Error('Fehler ' + r.status + (m ? ': ' + m : '')); }
+  return t ? JSON.parse(t) : null;
+}
+async function doLogin(email, pw) {
+  st.err = ''; st.busy = true; render();
+  try {
+    setS(await tokenReq('password', {email:email, password:pw}), email);
+    const p = await api('/rest/v1/profiles?id=eq.' + S.uid + '&select=role,full_name');
+    if (!p || !p[0] || p[0].role !== 'manager') { S = {}; saveS(); st.err = 'Dieses Konto ist kein Fuhrparkleiter-Konto.'; }
+    else { st.busy = false; await loadAll(); return; }
+  } catch (e) { st.err = e.message; S = {}; saveS(); }
+  st.busy = false; render();
+}
+async function loadAll() {
+  st.busy = true; st.err = ''; render();
+  try {
+    const r = await Promise.all([
+      api('/rest/v1/vehicles?select=*&order=plate.asc'),
+      api('/rest/v1/trips?select=*&order=started_at.desc&limit=1000'),
+      api('/rest/v1/checks?select=*&order=checked_at.desc&limit=500'),
+      api('/rest/v1/damages?select=*&order=created_at.desc&limit=500')]);
+    D.vehicles = r[0] || []; D.trips = r[1] || []; D.checks = r[2] || []; D.damages = r[3] || []; st.loaded = true;
+  } catch (e) { st.err = e.message; }
+  st.busy = false; render();
+}
+
+// ---------- Fotos (privater Speicher, nur mit Anmeldung) ----------
+const imgCache = new Map();
+async function loadImg(path) {
+  if (imgCache.has(path)) return imgCache.get(path);
+  await ensure();
+  const r = await fetch(BASE + '/storage/v1/object/authenticated/check-photos/' + path.split('/').map(encodeURIComponent).join('/'), {headers:{apikey:KEY, Authorization:'Bearer ' + S.access}});
+  if (!r.ok) throw new Error('Foto ' + r.status);
+  const u = URL.createObjectURL(await r.blob());
+  imgCache.set(path, u);
+  return u;
+}
+function hydrate() {
+  document.querySelectorAll('img[data-path]').forEach(async el => {
+    if (el.dataset.done) return;
+    el.dataset.done = '1';
+    try { el.src = await loadImg(el.dataset.path); } catch (e) { el.classList.add('bad'); el.alt = 'Foto nicht ladbar'; }
+  });
+}
+const ph = (path, cap) => '<div class="ph"><img data-path="' + esc(path) + '" data-act="zoom" alt="' + cap + '"><small>' + cap + '</small></div>';
+
+// ---------- Ansichten ----------
+function loginView() {
+  return '<div class="stripe"></div><div class="wrap"><div class="card" style="max-width:380px;margin:40px auto"><h1>Fahrtzeit Fuhrpark</h1><p class="muted">Anmeldung für Fuhrparkleiter</p>' +
+    (st.err ? '<div class="err">' + esc(st.err) + '</div>' : '') +
+    '<form id="login"><label>E-Mail<input id="em" type="email" autocomplete="username" required></label><br><label>Passwort<input id="pw" type="password" autocomplete="current-password" required></label><br><button class="pri" type="submit"' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? 'Anmelden …' : 'Anmelden') + '</button></form></div></div>';
+}
+function shell() {
+  const tabs = [['fleet','Fahrzeuge'], ['trips','Fahrten'], ['damages','Schäden']];
+  const cur = st.view === 'vehicle' ? 'fleet' : st.view;
+  const main = !st.loaded ? '<p class="muted">Daten werden geladen …</p>' : (st.view === 'fleet' ? fleet() : st.view === 'vehicle' ? vehicleView() : st.view === 'trips' ? tripsView() : damagesView());
+  return '<div class="stripe"></div><div class="wrap"><header><h1>Fahrtzeit Fuhrpark</h1><div><span class="muted small">' + esc(S.email || '') + '</span> <button data-act="refresh">' + (st.busy ? 'Lädt …' : 'Aktualisieren') + '</button> <button data-act="logout">Abmelden</button></div></header>' +
+    '<div class="tabs">' + tabs.map(t => '<button class="' + (cur === t[0] ? 'on' : '') + '" data-act="tab" data-v="' + t[0] + '">' + t[1] + '</button>').join('') + '</div>' +
+    (st.err ? '<div class="err">' + esc(st.err) + '</div>' : '') + main + '</div>';
+}
+function fleet() {
+  const ws = weekStart(), t0 = new Date(); t0.setHours(0,0,0,0);
+  const rows = D.vehicles.map(v => {
+    const lt = D.trips.find(t => t.vehicle_id === v.id), lc = D.checks.find(c => c.vehicle_id === v.id);
+    return {v:v, lt:lt, lc:lc, okw:!!lc && dt(lc.checked_at) >= ws, dm:D.damages.filter(d => d.vehicle_id === v.id && (d.status === 'neu' || d.status === 'bestaetigt'))};
+  });
+  const nOpen = rows.filter(r => !r.okw).length, nDmg = rows.reduce((a, r) => a + r.dm.length, 0), nToday = D.trips.filter(t => dt(t.started_at) >= t0).length;
+  const tile = (n, l, bad) => '<div class="card tile"><b' + (bad && n > 0 ? ' style="color:var(--bad)"' : '') + '>' + n + '</b><span class="muted">' + l + '</span></div>';
+  const card = r => '<div class="card click" data-act="vehicle" data-id="' + r.v.id + '"><div class="plate">' + esc(r.v.plate) + '</div>' +
+    chip(r.okw ? 'Check diese Woche ✓' : 'Check offen', r.okw ? 'ok' : 'bad') +
+    (r.dm.length ? chip(r.dm.length + ' offene(r) Schaden', 'bad') : chip('Keine offenen Schäden', 'ok')) +
+    '<div class="muted">' + (r.lt ? 'Letzte Fahrt: ' + fd(r.lt.started_at) + ', ' + esc(r.lt.driver_name || '–') : 'Noch keine Fahrt') + '</div>' +
+    '<div class="muted small">' + (r.lt && (r.lt.start_place || r.lt.end_place) ? esc(r.lt.start_place || '–') + ' → ' + esc(r.lt.end_place || '–') : '') + '</div></div>';
+  return '<div class="tiles">' + tile(D.vehicles.length, 'Fahrzeuge') + tile(nOpen, 'Check diese Woche offen', true) + tile(nDmg, 'Offene Schäden', true) + tile(nToday, 'Fahrten heute') + '</div>' +
+    (rows.length ? '<div class="grid">' + rows.map(card).join('') + '</div>' : '<p class="muted">Noch keine Fahrzeuge. Sie erscheinen, sobald ein Fahrer die erste Fahrt sendet.</p>');
+}
+function vehicleView() {
+  const v = vById(st.vid);
+  if (!v) return '<button data-act="back">← Alle Fahrzeuge</button><p>Fahrzeug nicht gefunden.</p>';
+  const dm = D.damages.filter(d => d.vehicle_id === v.id), ck = D.checks.filter(c => c.vehicle_id === v.id), tr = D.trips.filter(t => t.vehicle_id === v.id).slice(0, 50);
+  return '<button data-act="back">← Alle Fahrzeuge</button><h2 style="font-size:1.6rem">' + esc(v.plate) + '</h2>' +
+    '<h2>Schäden (' + dm.length + ')</h2>' + (dm.length ? dm.map(damageCard).join('') : '<p class="muted">Keine Schadenmeldungen.</p>') +
+    '<h2>Fahrzeugchecks (' + ck.length + ')</h2>' + (ck.length ? ck.map(checkCard).join('') : '<p class="muted">Noch kein Check.</p>') +
+    '<h2>Letzte Fahrten</h2>' + tripTable(tr);
+}
+function checkCard(c) {
+  const pc = prevCheck(c), open = !!st.open[c.id], rs = c.results || {};
+  const isDmg = k => String(rs[k] || '').indexOf('dmg') === 0;
+  const rep = Object.keys(rs).filter(isDmg).length;
+  let body = '';
+  if (open) {
+    body = '<div class="phs">' + Object.keys(SLOTS).map(k => {
+      const p = (c.photos || {})[k], pp = pc && (pc.photos || {})[k];
+      const note = isDmg(k) ? '<div class="small" style="color:var(--bad)">Fahrer meldet: ' + esc(String(rs[k]).split('|').slice(1).join('|')) + '</div>' : '';
+      return '<div><b>' + SLOTS[k] + '</b><div class="pair">' + (pp ? ph(pp, 'Davor') : '') + (p ? ph(p, 'Jetzt') : '') + '</div>' + note +
+        '<button class="small" data-act="adddmg" data-id="' + c.id + '" data-slot="' + k + '">Schaden eintragen</button></div>';
+    }).join('') + '</div>';
+  }
+  return '<div class="card"><div class="row"><div><b>' + fd(c.checked_at) + ', ' + ft(c.checked_at) + ' Uhr</b><div class="muted small">' + esc(c.driver_name || '–') + (pc ? ' · Vergleich mit ' + fd(pc.checked_at) : ' · erster Check') + '</div></div>' +
+    '<div>' + (rep ? chip(rep + ' Meldung(en) vom Fahrer', 'bad') : chip('Keine Meldung', 'ok')) + '<button data-act="toggle" data-id="' + c.id + '">' + (open ? 'Fotos ausblenden' : 'Fotos anzeigen') + '</button></div></div>' + body + '</div>';
+}
+function damageCard(d) {
+  const c = D.checks.find(x => x.id === d.check_id), pc = c && prevCheck(c);
+  const p = c && (c.photos || {})[d.slot], pp = pc && (pc.photos || {})[d.slot];
+  const btns = ['bestaetigt', 'abgelehnt', 'repariert', 'neu'].filter(s => s !== d.status).map(s => '<button class="small" data-act="status" data-id="' + d.id + '" data-s="' + s + '">' + STAT[s] + '</button>').join(' ');
+  return '<div class="card"><div class="row"><div><b>' + esc(plateOf(d)) + '</b> · ' + esc(SLOTS[d.slot] || d.slot) + '<div class="muted small">' + fd(d.created_at) + (c ? ' · ' + esc(c.driver_name || '') : '') + '</div></div>' +
+    chip(STAT[d.status] || d.status, d.status === 'repariert' || d.status === 'abgelehnt' ? 'ok' : 'bad') + '</div><p>' + esc(d.description || '') + '</p>' +
+    ((p || pp) ? '<div class="pair" style="max-width:520px">' + (pp ? ph(pp, 'Davor') : '') + (p ? ph(p, 'Jetzt') : '') + '</div>' : '') +
+    '<div style="margin-top:8px"><span class="muted small">Status ändern:</span> ' + btns + '</div></div>';
+}
+function tripTable(list) {
+  if (!list.length) return '<p class="muted">Keine Fahrten.</p>';
+  return '<div class="card tw"><table><thead><tr><th>Datum</th><th>Fahrer</th><th>Kennzeichen</th><th>Beginn</th><th>Ende</th><th>Start</th><th>Ziel</th><th>Netto</th><th>Pause</th><th></th></tr></thead><tbody>' +
+    list.map(t => '<tr><td>' + fd(t.started_at) + '</td><td>' + esc(t.driver_name || '–') + '</td><td>' + esc(plateOf(t)) + '</td><td>' + ft(t.started_at) + '</td><td>' + ft(t.ended_at) + '</td><td>' + esc(t.start_place || '–') + '</td><td>' + esc(t.end_place || '–') + '</td><td>' + fm(t.net_minutes || 0) + '</td><td>' + (t.break_minutes || 0) + ' Min.</td><td>' + (t.missing_break_min > 0 ? chip('Pause fehlt ' + t.missing_break_min + ' Min.', 'bad') : '') + '</td></tr>').join('') + '</tbody></table></div>';
+}
+function filteredTrips() {
+  const f = st.f;
+  return D.trips.filter(t => {
+    const d = dt(t.started_at);
+    if (f.from && d < new Date(f.from + 'T00:00:00')) return false;
+    if (f.to && d > new Date(f.to + 'T23:59:59')) return false;
+    if (f.driver && t.driver_name !== f.driver) return false;
+    if (f.vehicle && t.vehicle_id !== f.vehicle) return false;
+    return true;
+  });
+}
+function tripsView() {
+  const list = filteredTrips(), drivers = Array.from(new Set(D.trips.map(t => t.driver_name).filter(Boolean))).sort();
+  const net = list.reduce((a, t) => a + (t.net_minutes || 0), 0);
+  return '<div class="filters"><label>Von<input type="date" data-f="from" value="' + esc(st.f.from) + '"></label><label>Bis<input type="date" data-f="to" value="' + esc(st.f.to) + '"></label>' +
+    '<label>Fahrer<select data-f="driver"><option value="">Alle</option>' + drivers.map(n => '<option' + (st.f.driver === n ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select></label>' +
+    '<label>Fahrzeug<select data-f="vehicle"><option value="">Alle</option>' + D.vehicles.map(v => '<option value="' + v.id + '"' + (st.f.vehicle === v.id ? ' selected' : '') + '>' + esc(v.plate) + '</option>').join('') + '</select></label>' +
+    '<button data-act="csv">CSV exportieren</button></div><p class="muted">' + list.length + ' Fahrten · Arbeitszeit netto ' + fm(net) + ' Std.' + (D.trips.length >= 1000 ? ' · Geladen werden die letzten 1000 Fahrten.' : '') + '</p>' + tripTable(list);
+}
+function damagesView() {
+  const f = st.f.dstat;
+  const list = D.damages.filter(d => f === 'all' || (f === 'open' ? (d.status === 'neu' || d.status === 'bestaetigt') : d.status === f));
+  const opts = [['open','Offene (neu und bestätigt)'], ['all','Alle'], ['neu','Neu'], ['bestaetigt','Bestätigt'], ['abgelehnt','Abgelehnt'], ['repariert','Repariert']];
+  return '<div class="filters"><label>Anzeigen<select data-f="dstat">' + opts.map(o => '<option value="' + o[0] + '"' + (f === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></label></div>' +
+    (list.length ? list.map(damageCard).join('') : '<p class="muted">Keine Schäden in dieser Ansicht.</p>');
+}
+function render() { $('#app').innerHTML = S.access ? shell() : loginView(); hydrate(); }
+
+// ---------- Aktionen ----------
+async function setStatus(id, s) {
+  try {
+    await api('/rest/v1/damages?id=eq.' + id, {method:'PATCH', headers:{Prefer:'return=minimal'}, body:{status:s, resolved_at:s === 'repariert' ? new Date().toISOString() : null}});
+    const d = D.damages.find(x => x.id === id);
+    if (d) { d.status = s; d.resolved_at = s === 'repariert' ? new Date().toISOString() : null; }
+  } catch (e) { st.err = e.message; }
+  render();
+}
+async function addDamage(cid, slot) {
+  const txt = window.prompt('Beschreibung des Schadens (' + SLOTS[slot] + '):');
+  if (txt === null) return;
+  const c = D.checks.find(x => x.id === cid);
+  try {
+    const r = await api('/rest/v1/damages', {method:'POST', headers:{Prefer:'return=representation'}, body:{check_id:cid, vehicle_id:c ? c.vehicle_id : null, slot:slot, description:SLOTS[slot] + ': ' + txt.trim()}});
+    if (r && r[0]) D.damages.unshift(r[0]);
+  } catch (e) { st.err = e.message; }
+  render();
+}
+function exportCsv() {
+  const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const head = ['Datum','Fahrer','Kennzeichen','Beginn','Ende','Startort','Zielort','Netto (h:mm)','Pause (Min.)','Fehlende Pause (Min.)'];
+  const lines = [head.join(';')].concat(filteredTrips().map(t => [fdShort(t.started_at), q(t.driver_name), q(plateOf(t)), ft(t.started_at), ft(t.ended_at), q(t.start_place), q(t.end_place), fm(t.net_minutes || 0), t.break_minutes || 0, t.missing_break_min || 0].join(';')));
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], {type:'text/csv;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = 'fahrten.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+document.addEventListener('click', async e => {
+  if (e.target.closest('#lb')) { $('#lb').hidden = true; return; }
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  const a = el.dataset.act;
+  if (a === 'tab') { st.view = el.dataset.v; st.vid = null; render(); }
+  else if (a === 'vehicle') { st.vid = el.dataset.id; st.view = 'vehicle'; render(); window.scrollTo(0, 0); }
+  else if (a === 'back') { st.vid = null; st.view = 'fleet'; render(); }
+  else if (a === 'refresh') loadAll();
+  else if (a === 'logout') logout();
+  else if (a === 'toggle') { st.open[el.dataset.id] = !st.open[el.dataset.id]; render(); }
+  else if (a === 'zoom') { if (el.src) { $('#lb img').src = el.src; $('#lb').hidden = false; } }
+  else if (a === 'status') await setStatus(el.dataset.id, el.dataset.s);
+  else if (a === 'adddmg') await addDamage(el.dataset.id, el.dataset.slot);
+  else if (a === 'csv') exportCsv();
+});
+document.addEventListener('change', e => { const el = e.target.closest('[data-f]'); if (!el) return; st.f[el.dataset.f] = el.value; render(); });
+document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'login') doLogin($('#em').value.trim(), $('#pw').value); });
+
+render();
+if (S.access) loadAll();
+})();
+</script>
+</body>
+</html>
