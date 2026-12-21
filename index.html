@@ -209,6 +209,92 @@ async function addVehicle(plate, note) {
   render();
 }
 
+// ---------- Löschen ----------
+async function delStorage(path) {
+  await ensure();
+  const r = await fetch(BASE + '/storage/v1/object/check-photos/' + path.split('/').map(encodeURIComponent).join('/'), {method:'DELETE', headers:{apikey:KEY, Authorization:'Bearer ' + S.access}});
+  if (!r.ok && r.status !== 404) {
+    const t = await r.text();
+    if (t.indexOf('not_found') < 0 && t.indexOf('404') < 0) throw new Error('Foto löschen: Fehler ' + r.status);
+  }
+  imgCache.delete(path);
+}
+async function removePhotos(c) {
+  for (const p of Object.values(c.photos || {})) await delStorage(p);
+  await api('/rest/v1/rpc/clear_check_photos', {method:'POST', body:{p_id:c.id}});
+  c.photos = {};
+}
+async function delPhotos(id) {
+  const c = D.checks.find(x => x.id === id);
+  if (!c || !window.confirm('Alle Fotos dieses Checks endgültig löschen? Der Check bleibt erhalten.')) return;
+  st.err = ''; st.note = '';
+  try { await removePhotos(c); st.note = 'Fotos gelöscht.'; } catch (e) { st.err = e.message; }
+  render();
+}
+async function delCheck(id) {
+  const c = D.checks.find(x => x.id === id);
+  if (!c || !window.confirm('Diesen Check mit allen Fotos und Schadenmeldungen endgültig löschen?')) return;
+  st.err = ''; st.note = '';
+  try {
+    for (const p of Object.values(c.photos || {})) await delStorage(p);
+    await api('/rest/v1/checks?id=eq.' + id, {method:'DELETE', headers:{Prefer:'return=minimal'}});
+    D.checks = D.checks.filter(x => x.id !== id); D.damages = D.damages.filter(d => d.check_id !== id);
+    st.note = 'Check mit Fotos gelöscht.';
+  } catch (e) { st.err = e.message; }
+  render();
+}
+async function delTrip(id) {
+  if (!window.confirm('Diese Fahrt endgültig löschen?')) return;
+  st.err = ''; st.note = '';
+  try { await api('/rest/v1/trips?id=eq.' + id, {method:'DELETE', headers:{Prefer:'return=minimal'}}); D.trips = D.trips.filter(t => t.id !== id); }
+  catch (e) { st.err = e.message; }
+  render();
+}
+async function delDamage(id) {
+  if (!window.confirm('Diese Schadenmeldung endgültig löschen?')) return;
+  st.err = ''; st.note = '';
+  try { await api('/rest/v1/damages?id=eq.' + id, {method:'DELETE', headers:{Prefer:'return=minimal'}}); D.damages = D.damages.filter(d => d.id !== id); }
+  catch (e) { st.err = e.message; }
+  render();
+}
+async function delVehicle(id) {
+  const v = vById(id);
+  if (!v || !window.confirm('Fahrzeug ' + v.plate + ' löschen? Fahrten und Checks bleiben mit dem Kennzeichen erhalten.')) return;
+  st.err = ''; st.note = '';
+  try {
+    await api('/rest/v1/vehicles?id=eq.' + id, {method:'DELETE', headers:{Prefer:'return=minimal'}});
+    D.vehicles = D.vehicles.filter(x => x.id !== id);
+    D.trips.concat(D.checks, D.damages).forEach(o => { if (o.vehicle_id === id) o.vehicle_id = null; });
+    st.note = 'Fahrzeug gelöscht. Fahrten und Checks bleiben mit dem Kennzeichen erhalten.';
+  } catch (e) { st.err = e.message; }
+  render();
+}
+async function delDriver(id) {
+  const p = D.prof.find(x => x.id === id);
+  if (!p || !window.confirm('Fahrer ' + (p.full_name || p.email) + ' löschen? Das Konto wird entfernt. Fahrten und Checks bleiben ohne Konto erhalten.')) return;
+  st.err = ''; st.note = '';
+  try {
+    await api('/rest/v1/rpc/delete_driver', {method:'POST', body:{p_id:id}});
+    D.prof = D.prof.filter(x => x.id !== id);
+    D.inv = (D.inv || []).filter(i => String(i.email).toLowerCase() !== String(p.email || '').toLowerCase());
+    st.note = (p.full_name || p.email) + ' wurde gelöscht. Die Fahrten und Checks bleiben ohne Konto erhalten.';
+  } catch (e) { st.err = e.message; }
+  render();
+}
+async function cleanup(days) {
+  if (!window.confirm('Alle Check-Fotos, die älter als ' + days + ' Tage sind, endgültig löschen? Die Check-Einträge bleiben erhalten.')) return;
+  st.err = ''; st.note = '';
+  const lim = Date.now() - days * 86400000;
+  let n = 0;
+  try {
+    for (const c of D.checks) {
+      if (dt(c.checked_at).getTime() < lim && c.photos && Object.keys(c.photos).length) { await removePhotos(c); n++; }
+    }
+    st.note = n ? 'Fotos von ' + n + ' Check(s) gelöscht.' : 'Keine Fotos älter als ' + days + ' Tage.';
+  } catch (e) { st.err = e.message; }
+  render();
+}
+
 // ---------- Ansichten ----------
 function loginView() {
   return '<div class="stripe"></div><div class="wrap"><div class="card" style="max-width:380px;margin:40px auto"><h1>Fahrtzeit Fuhrpark</h1><p class="muted">Anmeldung für Fuhrparkleiter</p>' +
@@ -232,14 +318,23 @@ function noticeView() {
   return frame('<h1>Fahrtzeit Fuhrpark</h1><div class="okbox">' + esc(st.msg) + '</div><button class="pri" data-act="tologin">Zur Anmeldung</button>');
 }
 function adminView() {
-  const regs = new Set(D.prof.map(p => (p.email || '').toLowerCase()));
+  const regs = new Set(D.prof.map(p => String(p.email || '').toLowerCase()));
+  const note = st.note ? '<div class="okbox">' + esc(st.note) + '</div>' : '';
   const drivers = D.inv === null ? '<div class="err">Die Fahrer-Verwaltung ist noch nicht eingerichtet. Bitte zuerst das SQL-Skript aus der Anleitung in Supabase ausführen.</div>' :
     '<form id="invf" class="filters"><label>Name<input id="invn" required></label><label>E-Mail<input id="inve" type="email" required></label><button class="pri" type="submit">Fahrer freischalten</button></form>' +
-    (D.inv.length ? '<div class="card tw"><table><thead><tr><th>Name</th><th>E-Mail</th><th>Status</th><th></th></tr></thead><tbody>' + D.inv.map(i => { const reg = regs.has(String(i.email).toLowerCase()); return '<tr><td>' + esc(i.full_name || '–') + '</td><td>' + esc(i.email) + '</td><td>' + (reg ? chip('Registriert', 'ok') : chip('Wartet auf Registrierung', '')) + '</td><td>' + (reg ? '' : '<button class="small bad" data-act="delinv" data-id="' + i.id + '">Entfernen</button>') + '</td></tr>'; }).join('') + '</tbody></table></div>' : '<p class="muted">Noch keine Fahrer freigeschaltet.</p>');
+    (D.inv.length ? '<div class="card tw"><table><thead><tr><th>Name</th><th>E-Mail</th><th>Status</th><th></th></tr></thead><tbody>' + D.inv.map(i => {
+      const reg = regs.has(String(i.email).toLowerCase());
+      return '<tr><td>' + esc(i.full_name || '–') + '</td><td>' + esc(i.email) + '</td><td>' + (reg ? chip('Registriert', 'ok') : chip('Wartet auf Registrierung', '')) + '</td><td>' + (reg ? '' : '<button class="small bad" data-act="delinv" data-id="' + i.id + '">Entfernen</button>') + '</td></tr>';
+    }).join('') + '</tbody></table></div>' : '<p class="muted">Noch keine Fahrer freigeschaltet.</p>');
+  const regDrivers = D.prof.filter(p => p.role === 'driver');
+  const regTable = regDrivers.length ? '<h2 style="font-size:1rem">Registrierte Fahrer</h2><div class="card tw"><table><thead><tr><th>Name</th><th>E-Mail</th><th></th></tr></thead><tbody>' +
+    regDrivers.map(p => '<tr><td>' + esc(p.full_name || '–') + '</td><td>' + esc(p.email || '') + '</td><td><button class="small bad" data-act="deldriver" data-id="' + p.id + '">Löschen</button></td></tr>').join('') + '</tbody></table></div>' : '';
   const veh = '<form id="vehf" class="filters"><label>Kennzeichen<input id="vp" required></label><label>Notiz (optional)<input id="vn"></label><button class="pri" type="submit">Fahrzeug anlegen</button></form>' +
-    (D.vehicles.length ? '<div class="card tw"><table><thead><tr><th>Kennzeichen</th><th>Notiz</th></tr></thead><tbody>' + D.vehicles.map(v => '<tr><td>' + esc(v.plate) + '</td><td>' + esc(v.note || '') + '</td></tr>').join('') + '</tbody></table></div>' : '<p class="muted">Noch keine Fahrzeuge.</p>');
-  return '<h2>Fahrer</h2><p class="muted small">Ein freigeschalteter Fahrer gibt seine E-Mail-Adresse in der App ein und vergibt dort sein Passwort.</p>' + drivers +
-    (st.note ? '<div class="okbox">' + esc(st.note) + '</div>' : '') + '<h2>Fahrzeuge</h2>' + veh;
+    (D.vehicles.length ? '<div class="card tw"><table><thead><tr><th>Kennzeichen</th><th>Notiz</th><th></th></tr></thead><tbody>' +
+      D.vehicles.map(v => '<tr><td>' + esc(v.plate) + '</td><td>' + esc(v.note || '') + '</td><td><button class="small bad" data-act="delveh" data-id="' + v.id + '">Löschen</button></td></tr>').join('') + '</tbody></table></div>' : '<p class="muted">Noch keine Fahrzeuge.</p>');
+  const clean = '<h2>Speicher aufräumen</h2><p class="muted small">Löscht die Fotos älterer Checks. Die Check-Einträge und Schadenmeldungen bleiben erhalten.</p>' +
+    '<div class="filters"><label>Älter als<select id="cd"><option value="30">30 Tage</option><option value="60">60 Tage</option><option value="90">90 Tage</option></select></label><button class="bad" data-act="cleanup">Alte Fotos löschen</button></div>';
+  return '<h2>Fahrer</h2><p class="muted small">Ein freigeschalteter Fahrer gibt seine E-Mail-Adresse in der App ein und vergibt dort sein Passwort.</p>' + drivers + regTable + note + '<h2>Fahrzeuge</h2>' + veh + clean;
 }
 function shell() {
   const tabs = [['fleet','Fahrzeuge'], ['trips','Fahrten'], ['damages','Schäden'], ['admin','Verwaltung']];
@@ -280,7 +375,7 @@ function checkCard(c) {
   const rep = Object.keys(rs).filter(isDmg).length;
   let body = '';
   if (open) {
-    body = '<div class="phs">' + Object.keys(SLOTS).map(k => {
+    body = (Object.keys(c.photos || {}).length ? '' : '<p class="muted small">Keine Fotos gespeichert (gelöscht).</p>') + '<div class="phs">' + Object.keys(SLOTS).map(k => {
       const p = (c.photos || {})[k], pp = pc && (pc.photos || {})[k];
       const note = isDmg(k) ? '<div class="small" style="color:var(--bad)">Fahrer meldet: ' + esc(String(rs[k]).split('|').slice(1).join('|')) + '</div>' : '';
       return '<div><b>' + SLOTS[k] + '</b><div class="pair">' + (pp ? ph(pp, 'Davor') : '') + (p ? ph(p, 'Jetzt') : '') + '</div>' + note +
@@ -288,7 +383,7 @@ function checkCard(c) {
     }).join('') + '</div>';
   }
   return '<div class="card"><div class="row"><div><b>' + fd(c.checked_at) + ', ' + ft(c.checked_at) + ' Uhr</b><div class="muted small">' + esc(c.driver_name || '–') + (pc ? ' · Vergleich mit ' + fd(pc.checked_at) : ' · erster Check') + '</div></div>' +
-    '<div>' + (rep ? chip(rep + ' Meldung(en) vom Fahrer', 'bad') : chip('Keine Meldung', 'ok')) + '<button data-act="toggle" data-id="' + c.id + '">' + (open ? 'Fotos ausblenden' : 'Fotos anzeigen') + '</button></div></div>' + body + '</div>';
+    '<div>' + (rep ? chip(rep + ' Meldung(en) vom Fahrer', 'bad') : chip('Keine Meldung', 'ok')) + '<button data-act="toggle" data-id="' + c.id + '">' + (open ? 'Fotos ausblenden' : 'Fotos anzeigen') + '</button> ' + (Object.keys(c.photos || {}).length ? '<button class="small bad" data-act="delphotos" data-id="' + c.id + '">Fotos löschen</button> ' : '') + '<button class="small bad" data-act="delcheck" data-id="' + c.id + '">Check löschen</button></div></div>' + body + '</div>';
 }
 function damageCard(d) {
   const c = D.checks.find(x => x.id === d.check_id), pc = c && prevCheck(c);
@@ -297,12 +392,12 @@ function damageCard(d) {
   return '<div class="card"><div class="row"><div><b>' + esc(plateOf(d)) + '</b> · ' + esc(SLOTS[d.slot] || d.slot) + '<div class="muted small">' + fd(d.created_at) + (c ? ' · ' + esc(c.driver_name || '') : '') + '</div></div>' +
     chip(STAT[d.status] || d.status, d.status === 'repariert' || d.status === 'abgelehnt' ? 'ok' : 'bad') + '</div><p>' + esc(d.description || '') + '</p>' +
     ((p || pp) ? '<div class="pair" style="max-width:520px">' + (pp ? ph(pp, 'Davor') : '') + (p ? ph(p, 'Jetzt') : '') + '</div>' : '') +
-    '<div style="margin-top:8px"><span class="muted small">Status ändern:</span> ' + btns + '</div></div>';
+    '<div style="margin-top:8px"><span class="muted small">Status ändern:</span> ' + btns + ' <button class="small bad" data-act="deldmg" data-id="' + d.id + '">Meldung löschen</button></div></div>';
 }
 function tripTable(list) {
   if (!list.length) return '<p class="muted">Keine Fahrten.</p>';
-  return '<div class="card tw"><table><thead><tr><th>Datum</th><th>Fahrer</th><th>Kennzeichen</th><th>Beginn</th><th>Ende</th><th>Start</th><th>Ziel</th><th>Netto</th><th>Pause</th><th></th></tr></thead><tbody>' +
-    list.map(t => '<tr><td>' + fd(t.started_at) + '</td><td>' + esc(t.driver_name || '–') + '</td><td>' + esc(plateOf(t)) + '</td><td>' + ft(t.started_at) + '</td><td>' + ft(t.ended_at) + '</td><td>' + esc(t.start_place || '–') + '</td><td>' + esc(t.end_place || '–') + '</td><td>' + fm(t.net_minutes || 0) + '</td><td>' + (t.break_minutes || 0) + ' Min.</td><td>' + (t.missing_break_min > 0 ? chip('Pause fehlt ' + t.missing_break_min + ' Min.', 'bad') : '') + '</td></tr>').join('') + '</tbody></table></div>';
+  return '<div class="card tw"><table><thead><tr><th>Datum</th><th>Fahrer</th><th>Kennzeichen</th><th>Beginn</th><th>Ende</th><th>Start</th><th>Ziel</th><th>Netto</th><th>Pause</th><th></th><th></th></tr></thead><tbody>' +
+    list.map(t => '<tr><td>' + fd(t.started_at) + '</td><td>' + esc(t.driver_name || '–') + '</td><td>' + esc(plateOf(t)) + '</td><td>' + ft(t.started_at) + '</td><td>' + ft(t.ended_at) + '</td><td>' + esc(t.start_place || '–') + '</td><td>' + esc(t.end_place || '–') + '</td><td>' + fm(t.net_minutes || 0) + '</td><td>' + (t.break_minutes || 0) + ' Min.</td><td>' + (t.missing_break_min > 0 ? chip('Pause fehlt ' + t.missing_break_min + ' Min.', 'bad') : '') + '</td><td><button class="small bad" data-act="deltrip" data-id="' + t.id + '">Löschen</button></td></tr>').join('') + '</tbody></table></div>';
 }
 function filteredTrips() {
   const f = st.f;
@@ -386,6 +481,13 @@ document.addEventListener('click', async e => {
   else if (a === 'forgot') { st.mode = 'forgot'; st.err = ''; st.msg = ''; render(); }
   else if (a === 'tologin') { st.mode = 'login'; st.err = ''; st.msg = ''; render(); if (S.access && !st.loaded) loadAll(); }
   else if (a === 'delinv') await delInvite(el.dataset.id);
+  else if (a === 'deltrip') await delTrip(el.dataset.id);
+  else if (a === 'deldmg') await delDamage(el.dataset.id);
+  else if (a === 'delcheck') await delCheck(el.dataset.id);
+  else if (a === 'delphotos') await delPhotos(el.dataset.id);
+  else if (a === 'delveh') await delVehicle(el.dataset.id);
+  else if (a === 'deldriver') await delDriver(el.dataset.id);
+  else if (a === 'cleanup') await cleanup(parseInt($('#cd').value, 10));
 });
 document.addEventListener('change', e => { const el = e.target.closest('[data-f]'); if (!el) return; st.f[el.dataset.f] = el.value; render(); });
 document.addEventListener('submit', e => {
