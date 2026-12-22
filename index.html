@@ -244,7 +244,7 @@ async function delCheck(id) {
   render();
 }
 async function delTrip(id) {
-  if (!window.confirm('Diese Fahrt endgültig löschen?')) return;
+  if (!window.confirm('Diese Fahrt endgültig löschen? Arbeitszeitnachweise sollten mindestens zwei Jahre aufbewahrt werden.')) return;
   st.err = ''; st.note = '';
   try { await api('/rest/v1/trips?id=eq.' + id, {method:'DELETE', headers:{Prefer:'return=minimal'}}); D.trips = D.trips.filter(t => t.id !== id); }
   catch (e) { st.err = e.message; }
@@ -396,8 +396,8 @@ function damageCard(d) {
 }
 function tripTable(list) {
   if (!list.length) return '<p class="muted">Keine Fahrten.</p>';
-  return '<div class="card tw"><table><thead><tr><th>Datum</th><th>Fahrer</th><th>Kennzeichen</th><th>Beginn</th><th>Ende</th><th>Start</th><th>Ziel</th><th>Netto</th><th>Pause</th><th></th><th></th></tr></thead><tbody>' +
-    list.map(t => '<tr><td>' + fd(t.started_at) + '</td><td>' + esc(t.driver_name || '–') + '</td><td>' + esc(plateOf(t)) + '</td><td>' + ft(t.started_at) + '</td><td>' + ft(t.ended_at) + '</td><td>' + esc(t.start_place || '–') + '</td><td>' + esc(t.end_place || '–') + '</td><td>' + fm(t.net_minutes || 0) + '</td><td>' + (t.break_minutes || 0) + ' Min.</td><td>' + (t.missing_break_min > 0 ? chip('Pause fehlt ' + t.missing_break_min + ' Min.', 'bad') : '') + '</td><td><button class="small bad" data-act="deltrip" data-id="' + t.id + '">Löschen</button></td></tr>').join('') + '</tbody></table></div>';
+  return '<div class="card tw"><table><thead><tr><th>Datum</th><th>Fahrer</th><th>Kennzeichen</th><th>Beginn</th><th>Ende</th><th>Start</th><th>Ziel</th><th>Fahren</th><th>Andere Arbeit</th><th>Bereitschaft</th><th>Arbeitszeit</th><th>Pause</th><th></th><th></th></tr></thead><tbody>' +
+    list.map(t => '<tr><td>' + fd(t.started_at) + '</td><td>' + esc(t.driver_name || '–') + '</td><td>' + esc(plateOf(t)) + '</td><td>' + ft(t.started_at) + '</td><td>' + ft(t.ended_at) + '</td><td>' + esc(t.start_place || '–') + '</td><td>' + esc(t.end_place || '–') + '</td><td>' + fm(t.drive_minutes || 0) + '</td><td>' + fm(t.work_minutes || 0) + '</td><td>' + fm(t.avail_minutes || 0) + '</td><td>' + fm(t.net_minutes || 0) + '</td><td>' + (t.break_minutes || 0) + ' Min.</td><td>' + (t.missing_break_min > 0 ? chip('Pause fehlt ' + t.missing_break_min + ' Min.', 'bad') : '') + '</td><td><button class="small bad" data-act="deltrip" data-id="' + t.id + '">Löschen</button></td></tr>').join('') + '</tbody></table></div>';
 }
 function filteredTrips() {
   const f = st.f;
@@ -455,8 +455,8 @@ async function addDamage(cid, slot) {
 }
 function exportCsv() {
   const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-  const head = ['Datum','Fahrer','Kennzeichen','Beginn','Ende','Startort','Zielort','Netto (h:mm)','Pause (Min.)','Fehlende Pause (Min.)'];
-  const lines = [head.join(';')].concat(filteredTrips().map(t => [fdShort(t.started_at), q(t.driver_name), q(plateOf(t)), ft(t.started_at), ft(t.ended_at), q(t.start_place), q(t.end_place), fm(t.net_minutes || 0), t.break_minutes || 0, t.missing_break_min || 0].join(';')));
+  const head = ['Datum','Fahrer','Kennzeichen','Beginn','Ende','Startort','Zielort','Fahren (h:mm)','Andere Arbeit (h:mm)','Bereitschaft (h:mm)','Arbeitszeit (h:mm)','Pause (Min.)','Fehlende Pause (Min.)'];
+  const lines = [head.join(';')].concat(filteredTrips().map(t => [fdShort(t.started_at), q(t.driver_name), q(plateOf(t)), ft(t.started_at), ft(t.ended_at), q(t.start_place), q(t.end_place), fm(t.drive_minutes || 0), fm(t.work_minutes || 0), fm(t.avail_minutes || 0), fm(t.net_minutes || 0), t.break_minutes || 0, t.missing_break_min || 0].join(';')));
   const blob = new Blob(['\uFEFF' + lines.join('\r\n')], {type:'text/csv;charset=utf-8'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = 'fahrten.csv';
